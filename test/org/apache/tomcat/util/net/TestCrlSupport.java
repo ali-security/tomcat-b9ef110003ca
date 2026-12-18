@@ -17,7 +17,10 @@
 package org.apache.tomcat.util.net;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
 import java.net.SocketException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -32,6 +35,8 @@ import org.junit.runners.Parameterized;
 import org.junit.runners.Parameterized.Parameter;
 import org.junit.runners.Parameterized.Parameters;
 
+import org.apache.catalina.LifecycleException;
+import org.apache.catalina.LifecycleState;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
 import org.apache.tomcat.util.buf.ByteChunk;
@@ -160,5 +165,33 @@ public class TestCrlSupport extends TomcatBaseTest {
 
         Assert.assertFalse("Client certificate accepted without applying the configured CRL: " + body,
                 body.startsWith("OK-"));
+    }
+
+
+    /*
+     * A CRL that cannot be loaded must not be silently ignored. The connector must fail to start rather than run
+     * without the revocation checking it was configured with.
+     */
+    @Test
+    public void testInvalidCrlIsNotIgnored() throws Exception {
+        File invalidCrl = File.createTempFile("invalid-crl", ".pem", getTemporaryDirectory());
+        addDeleteOnTearDown(invalidCrl);
+        try (OutputStream os = new FileOutputStream(invalidCrl)) {
+            os.write(("-----BEGIN X509 CRL-----\nTm90IGEgdmFsaWQgQ1JMIGF0IGFsbA==\n-----END X509 CRL-----\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+        }
+
+        Tomcat tomcat = getTomcatInstance();
+        tomcat.getConnector().findSslHostConfigs()[0].setCertificateRevocationListFile(invalidCrl.getAbsolutePath());
+
+        boolean connectorStarted;
+        try {
+            tomcat.start();
+            connectorStarted = LifecycleState.STARTED.equals(tomcat.getConnector().getState());
+        } catch (LifecycleException e) {
+            connectorStarted = false;
+        }
+
+        Assert.assertFalse("Connector started with a CRL that could not be loaded", connectorStarted);
     }
 }
